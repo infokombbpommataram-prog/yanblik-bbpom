@@ -58,25 +58,37 @@ h1 .grn{color:var(--ink)}
 <script>
 if(sessionStorage.getItem('yanblik_auth')!=='1')location.replace('login.html');
 function logout(){sessionStorage.removeItem('yanblik_auth');location.replace('login.html');}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function normYm(s){return String(s||'').replace(/\//g,'-').slice(0,7);}
 const bulan=['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
 const now=new Date();
+const ym=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
 document.getElementById('dateLine').textContent=now.getDate()+' '+bulan[now.getMonth()]+' '+now.getFullYear()+' — ringkasan di bawah dihitung dari data monitoring terbaru.';
 fetch(GAS_URL+'?action=quota').then(r=>r.json()).then(j=>{if(j.ok)document.getElementById('q').textContent='Kuota AI '+j.quota.rpdUsed+'/'+j.quota.rpdLimit+' hari ini';}).catch(()=>{});
+try{
+  const c=JSON.parse(sessionStorage.getItem('yanblik_dash_cache')||'null');
+  if(c&&Array.isArray(c.rows)&&(Date.now()-c.ts<120000))render(c.rows);
+}catch(e){}
 fetch(GAS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({action:'dashboard'})})
-.then(r=>r.json()).then(j=>{if(!j.ok||!j.rows)throw 0;render(j.rows);}).catch(()=>{document.getElementById('err').style.display='block';});
+.then(r=>r.json()).then(j=>{
+  if(!j.ok||!j.rows)throw 0;
+  try{sessionStorage.setItem('yanblik_dash_cache',JSON.stringify({ts:Date.now(),rows:j.rows}));}catch(e){}
+  document.getElementById('err').style.display='none';
+  render(j.rows);
+}).catch(()=>{if(!document.getElementById('statCards').innerHTML)document.getElementById('err').style.display='block';});
 function render(rows){
-  const ym=now.toISOString().slice(0,7);
-  const thisMonth=rows.filter(r=>(r['Tgl Layanan']||'').slice(0,7)===ym);
-  const adu=rows.filter(r=>(r['Jenis Layanan']||'').toLowerCase()==='pengaduan');
+  const thisMonth=rows.filter(r=>normYm(r['Tgl Layanan'])===ym);
+  const adu=rows.filter(r=>(r['Jenis Layanan']||'').toLowerCase().includes('pengaduan'));
   const freq={};rows.forEach(r=>{const k=r['Komoditas']||'Lainnya';freq[k]=(freq[k]||0)+1;});
   const top=Object.entries(freq).sort((a,b)=>b[1]-a[1])[0]||['–',0];
-  document.getElementById('codeCard').innerHTML='{<br>&nbsp;&nbsp;<span class="k">"layanan"</span>: <span class="s">'+rows.length+'</span>,&nbsp;&nbsp;<span class="k">"bulan_ini"</span>: <span class="s">'+thisMonth.length+'</span>,<br>&nbsp;&nbsp;<span class="k">"pengaduan"</span>: <span class="s">'+adu.length+'</span>,&nbsp;&nbsp;<span class="k">"tersering"</span>: <span class="s">"'+top[0]+'"</span><br>}';
+  const topLabel=esc(top[0]);
+  document.getElementById('codeCard').innerHTML='{<br>&nbsp;&nbsp;<span class="k">"layanan"</span>: <span class="s">'+rows.length+'</span>,&nbsp;&nbsp;<span class="k">"bulan_ini"</span>: <span class="s">'+thisMonth.length+'</span>,<br>&nbsp;&nbsp;<span class="k">"pengaduan"</span>: <span class="s">'+adu.length+'</span>,&nbsp;&nbsp;<span class="k">"tersering"</span>: <span class="s">"'+topLabel+'"</span><br>}';
   document.getElementById('codeCard').style.display='block';
   document.getElementById('statCards').innerHTML=
     '<div class="stat"><div class="n">'+rows.length+'</div><p>Total layanan</p></div>'+
     '<div class="stat"><div class="n g">'+thisMonth.length+'</div><p>Bulan '+bulan[now.getMonth()]+'</p></div>'+
     '<div class="stat"><div class="n">'+adu.length+'</div><p>Pengaduan aktif</p></div>'+
-    '<div class="stat"><div class="n">'+top[0]+'</div><p>Tersering ('+top[1]+')</p></div>';
+    '<div class="stat"><div class="n">'+topLabel+'</div><p>Tersering ('+top[1]+')</p></div>';
 }
 </script>
 </body>

@@ -6,14 +6,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BBPOM Mataram - Monitoring & Evaluasi Layanan</title>
   
-  <!-- Tailwind CSS & FontAwesome Icons -->
+  <!-- Tailwind CSS -->
   <link href="https://cdnjs.cloudflare.com/ajax/libs/tailwindcss/2.2.19/tailwind.min.css" rel="stylesheet">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
   <link rel="stylesheet" href="theme.css">
   
   <!-- Chart.js & Chart.js DataLabels Plugin -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0"></script>
 
   <style>
     body{background:#fbfbfd!important;color:#1d1d1f!important}
@@ -83,11 +82,7 @@
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
         <div class="lg:col-span-2">
           <label class="block text-xs font-bold text-gray-500 uppercase mb-1">Cari Kata Kunci</label>
-          <div class="relative">
-            <input type="text" id="searchKey" oninput="aplikasikanFilter()" class="w-full bg-gray-50 border border-gray-200 rounded-lg py-2 pl-9 pr-4 text-sm focus:bg-white focus:ring-2 focus:ring-blue-500 focus:border-transparent transition" placeholder="Cari isi layanan, alamat, komoditas...">
-            <span class="absolute left-3 top-2.5 text-gray-400 text-sm">
-              </span>
-          </div>
+          <input type="text" id="searchKey" oninput="debouncedFilter()" class="w-full bg-gray-50 border border-gray-200 rounded-lg py-2 px-3 text-sm focus:bg-white focus:ring-2 focus:ring-blue-500 focus:border-transparent transition" placeholder="Cari isi layanan, alamat, komoditas...">
         </div>
 
         <div>
@@ -280,8 +275,7 @@
             <p class="text-[10px] text-blue-200 font-light">Detail Transaksi Log Layanan</p>
           </div>
         </div>
-        <button onclick="tutupModal()" class="text-white hover:text-gray-200 text-md transition focus:outline-none">
-          </button>
+        <button onclick="tutupModal()" aria-label="Tutup" class="text-white hover:text-gray-200 text-xl leading-none font-bold px-2 py-0.5 transition focus:outline-none">&times;</button>
       </div>
 
       <div class="p-5 overflow-y-auto space-y-4 custom-scrollbar text-xs flex-grow" style="max-height: calc(85vh - 110px);">
@@ -367,14 +361,12 @@
   <script src="config.js"></script>
   <script>
 
-    // Registrasi Plugin DataLabels Global
-    Chart.register(ChartDataLabels);
-
     let dataAsli = [];
     let dataFilter = [];
     
     let currentPage = 1;
     let pageSize = 20;
+    let filterTimer = null;
 
     let charts = {
       bulanan: null,
@@ -388,8 +380,33 @@
     let sortKey = "";
     let sortDir = 1;
 
+    function escapeHtml(str) {
+      return String(str == null ? '' : str).replace(/[&<>"']/g, function(c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+      });
+    }
+
+    // Normalisasi 'yyyy/MM/dd' atau 'yyyy-MM-dd' ke 'yyyy-MM-dd' untuk filter, tahun, & sort.
+    function normDateIso(tglStr) {
+      if (!tglStr) return '';
+      const m = String(tglStr).match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+      if (m) return m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0');
+      return String(tglStr);
+    }
+
+    function debouncedFilter() {
+      clearTimeout(filterTimer);
+      filterTimer = setTimeout(aplikasikanFilter, 220);
+    }
+
     document.addEventListener("DOMContentLoaded", function() {
       if (sessionStorage.getItem('yanblik_auth') !== '1') { location.replace('login.html'); return; }
+      if (window.Chart && window.ChartDataLabels) Chart.register(ChartDataLabels);
+
+      document.addEventListener('keydown', function(e) {
+        if (e.key === 'Escape') tutupModal();
+      });
+
       document.querySelectorAll('th[data-sort]:not([data-sort=""])').forEach(function(th) {
         th.addEventListener('click', function() {
           const k = th.getAttribute('data-sort');
@@ -400,11 +417,25 @@
           renderTabel();
         });
       });
+
+      let hasCached = false;
+      try {
+        const cached = JSON.parse(sessionStorage.getItem('yanblik_dash_cache') || 'null');
+        if (cached && Array.isArray(cached.rows) && (Date.now() - cached.ts < 120000)) {
+          dataAsli = cached.rows;
+          hasCached = true;
+          document.getElementById("dbOverlay").classList.add("hide");
+          updateConnectionStatus(true, "Memuat cache, menyinkronkan Google Sheets…");
+          inisialisasiDashboard();
+        }
+      } catch (e) {}
+
       fetch(GAS_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ action: 'dashboard' }) })
         .then(r => r.json())
         .then(function(j) {
           if (j.ok) {
-            dataAsli = j.rows;
+            dataAsli = j.rows || [];
+            try { sessionStorage.setItem('yanblik_dash_cache', JSON.stringify({ ts: Date.now(), rows: dataAsli })); } catch (e) {}
             document.getElementById("dbOverlay").classList.add("hide");
             updateConnectionStatus(true, "Terhubung ke Google Sheets");
             inisialisasiDashboard();
@@ -413,8 +444,10 @@
         .catch(function(err) {
           console.error("Gagal mengambil data sheet:", err);
           document.getElementById("dbOverlay").classList.add("hide");
-          updateConnectionStatus(false, "Koneksi Gagal. Menggunakan Mock Data.");
-          loadMockDataFallback();
+          if (!hasCached) {
+            updateConnectionStatus(false, "Koneksi Gagal. Menggunakan Mock Data.");
+            loadMockDataFallback();
+          }
         });
     });
 
@@ -439,11 +472,9 @@
       const tahunSet = new Set();
 
       dataAsli.forEach(item => {
-        if (item["Tgl Layanan"]) {
-          const parts = item["Tgl Layanan"].split("-");
-          if (parts.length > 0 && parts[0].length === 4) {
-            tahunSet.add(parts[0]);
-          }
+        const iso = normDateIso(item["Tgl Layanan"]);
+        if (iso.length >= 4 && /^\d{4}/.test(iso)) {
+          tahunSet.add(iso.slice(0, 4));
         }
       });
 
@@ -466,44 +497,41 @@
     }
 
     function aplikasikanFilter() {
-      const searchKey = document.getElementById("searchKey").value.toLowerCase();
+      const searchKey = document.getElementById("searchKey").value.trim().toLowerCase();
       const startDateVal = document.getElementById("startDate").value;
       const endDateVal = document.getElementById("endDate").value;
       const tahunVal = document.getElementById("filterTahun").value;
-      const jenisLayananVal = document.getElementById("filterJenisLayanan").value;
+      const jenisLayananVal = document.getElementById("filterJenisLayanan").value.toLowerCase();
 
       dataFilter = dataAsli.filter(item => {
-        let matchSearch = true;
         if (searchKey) {
           const strIsi = (item["Isi Layanan"] || "").toString().toLowerCase();
           const strAlamat = (item["Alamat"] || "").toString().toLowerCase();
           const strNoReg = (item["Reg Id"] || "").toString().toLowerCase();
           const strIsu = (item["Isu/Topik"] || "").toString().toLowerCase();
           const strKmd = (item["Komoditas"] || "").toString().toLowerCase();
-          matchSearch = strIsi.includes(searchKey) || strAlamat.includes(searchKey) || strNoReg.includes(searchKey) || strIsu.includes(searchKey) || strKmd.includes(searchKey);
+          if (!strIsi.includes(searchKey) && !strAlamat.includes(searchKey) && !strNoReg.includes(searchKey) && !strIsu.includes(searchKey) && !strKmd.includes(searchKey)) {
+            return false;
+          }
         }
 
-        let matchDateRange = true;
-        if (item["Tgl Layanan"]) {
-          const tglStr = item["Tgl Layanan"];
-          if (startDateVal && tglStr < startDateVal) matchDateRange = false;
-          if (endDateVal && tglStr > endDateVal) matchDateRange = false;
-        } else if (startDateVal || endDateVal) {
-          matchDateRange = false;
+        const iso = normDateIso(item["Tgl Layanan"]);
+        if (startDateVal || endDateVal) {
+          if (!iso) return false;
+          if (startDateVal && iso < startDateVal) return false;
+          if (endDateVal && iso > endDateVal) return false;
         }
 
-        let matchTahun = true;
-        if (tahunVal && item["Tgl Layanan"]) {
-          const th = item["Tgl Layanan"].split("-")[0];
-          if (th !== tahunVal) matchTahun = false;
+        if (tahunVal) {
+          if (!iso || iso.slice(0, 4) !== tahunVal) return false;
         }
 
-        let matchJenis = true;
-        if (jenisLayananVal && item["Jenis Layanan"]) {
-          if (item["Jenis Layanan"].toLowerCase() !== jenisLayananVal.toLowerCase()) matchJenis = false;
+        if (jenisLayananVal) {
+          const jl = (item["Jenis Layanan"] || "").toLowerCase();
+          if (!jl.includes(jenisLayananVal)) return false;
         }
 
-        return matchSearch && matchDateRange && matchTahun && matchJenis;
+        return true;
       });
 
       currentPage = 1;
@@ -520,8 +548,8 @@
 
       dataFilter.forEach(item => {
         const jl = (item["Jenis Layanan"] || "").toLowerCase();
-        if (jl === "informasi") totalInformasi++;
-        if (jl === "pengaduan") totalPengaduan++;
+        if (jl === "pengaduan" || (jl.includes("pengaduan") && !jl.includes("informasi"))) totalPengaduan++;
+        else if (jl.includes("informasi")) totalInformasi++;
       });
 
       document.getElementById("txtTotalLayanan").innerText = total;
@@ -533,17 +561,16 @@
     }
 
     function changePageSize() {
-      pageSize = parseInt(document.getElementById("pageSize").value);
+      pageSize = parseInt(document.getElementById("pageSize").value, 10) || 20;
       currentPage = 1;
       renderTabel();
     }
 
-    // ponytail: tampil selalu yyyy/MM/dd; sort/filter tetap string mentah yyyy-MM-dd dari GAS.
     function formatTanggal(tglStr) {
       if (!tglStr) return "-";
-      const m = String(tglStr).match(/^(\d{4})-(\d{2})-(\d{2})/);
-      if (m) return m[1] + "/" + m[2] + "/" + m[3];
-      return tglStr;
+      const iso = normDateIso(tglStr);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso.replace(/-/g, "/");
+      return String(tglStr);
     }
 
     function terapkanSort() {
@@ -551,10 +578,13 @@
       if (!sortKey) return;
       const th = document.querySelector('th[data-sort="' + sortKey + '"] .sort-ind');
       if (th) th.textContent = sortDir === 1 ? ' ▲' : ' ▼';
-      // ponytail: sort string biasa. Tanggal mentah yyyy-MM-dd urut benar; tampil yyyy/MM/dd.
       dataFilter.sort(function(a, b) {
-        const va = (a[sortKey] || '').toString().toLowerCase();
-        const vb = (b[sortKey] || '').toString().toLowerCase();
+        let va = (a[sortKey] || '').toString().toLowerCase();
+        let vb = (b[sortKey] || '').toString().toLowerCase();
+        if (sortKey === 'Tgl Layanan') {
+          va = normDateIso(va);
+          vb = normDateIso(vb);
+        }
         if (va < vb) return -sortDir;
         if (va > vb) return sortDir;
         return 0;
@@ -563,15 +593,13 @@
 
     function renderTabel() {
       const tbody = document.getElementById("tabelBody");
-      tbody.innerHTML = "";
-
       const totalEntries = dataFilter.length;
       
       if (totalEntries === 0) {
         tbody.innerHTML = `
           <tr>
             <td colspan="11" class="px-4 py-8 text-center text-gray-400 font-normal">
-              <i class="fa-regular fa-folder-open text-3xl mb-2 block"></i> Tidak ada data hasil filter ditemukan.
+              Tidak ada data hasil filter ditemukan.
             </td>
           </tr>
         `;
@@ -586,45 +614,39 @@
       const endIdx = Math.min(startIdx + pageSize, totalEntries);
       const activeDataPage = dataFilter.slice(startIdx, endIdx);
 
-      activeDataPage.forEach((item, index) => {
+      const rowsHtml = activeDataPage.map((item, index) => {
         const realDataIdx = startIdx + index;
+        const jlRaw = item["Jenis Layanan"] || '-';
+        const jlClass = jlRaw.toLowerCase().includes('pengaduan')
+          ? 'bg-red-100 text-red-800'
+          : 'bg-blue-100 text-blue-800';
+        const jkRaw = item["Jenis Kelamin"] || '-';
+        const jkClass = jkRaw === 'L' ? 'bg-indigo-100 text-indigo-700' : jkRaw === 'P' ? 'bg-pink-100 text-pink-700' : 'bg-gray-100 text-gray-600';
 
-        let tr = document.createElement("tr");
-        tr.className = "hover:bg-gray-50 transition duration-150";
-
-        tr.innerHTML = `
+        return `<tr class="hover:bg-gray-50 transition duration-150">
           <td class="px-4 py-3 font-semibold text-gray-500">${realDataIdx + 1}</td>
-          <td class="px-4 py-3 whitespace-nowrap text-gray-700 font-medium">${formatTanggal(item["Tgl Layanan"])}</td>
+          <td class="px-4 py-3 whitespace-nowrap text-gray-700 font-medium">${escapeHtml(formatTanggal(item["Tgl Layanan"]))}</td>
           <td class="px-4 py-3 whitespace-nowrap">
-            <span class="px-2 py-0.5 rounded text-xxs font-bold uppercase ${
-              (item["Jenis Layanan"] || '').toLowerCase() === 'informasi' 
-                ? 'bg-blue-100 text-blue-800' 
-                : 'bg-red-100 text-red-800'
-            }">
-              ${item["Jenis Layanan"] || '-'}
-            </span>
+            <span class="px-2 py-0.5 rounded text-xxs font-bold uppercase ${jlClass}">${escapeHtml(jlRaw)}</span>
           </td>
-          <td class="px-4 py-3 whitespace-nowrap text-blue-900 font-semibold">${item["Komoditas"] || '-'}</td>
-          <td class="px-4 py-3 max-w-xs truncate text-gray-500" title="${item["Isu/Topik"] || ''}">${item["Isu/Topik"] || '-'}</td>
-          <td class="px-4 py-3 whitespace-nowrap text-gray-700">${item["Klasifikasi"] || '-'}</td>
-          <td class="px-4 py-3 whitespace-nowrap text-gray-500">${item["Subklasifikasi"] || '-'}</td>
-          <td class="px-4 py-3 whitespace-nowrap">${item["Sarana"] || '-'}</td>
-          <td class="px-4 py-3 whitespace-nowrap text-gray-600">${item["Pekerjaan"] || '-'}</td>
+          <td class="px-4 py-3 whitespace-nowrap text-blue-900 font-semibold">${escapeHtml(item["Komoditas"] || '-')}</td>
+          <td class="px-4 py-3 max-w-xs truncate text-gray-500" title="${escapeHtml(item["Isu/Topik"] || '')}">${escapeHtml(item["Isu/Topik"] || '-')}</td>
+          <td class="px-4 py-3 whitespace-nowrap text-gray-700">${escapeHtml(item["Klasifikasi"] || '-')}</td>
+          <td class="px-4 py-3 whitespace-nowrap text-gray-500">${escapeHtml(item["Subklasifikasi"] || '-')}</td>
+          <td class="px-4 py-3 whitespace-nowrap">${escapeHtml(item["Sarana"] || '-')}</td>
+          <td class="px-4 py-3 whitespace-nowrap text-gray-600">${escapeHtml(item["Pekerjaan"] || '-')}</td>
           <td class="px-4 py-3 text-center">
-            <span class="px-1.5 py-0.5 rounded text-xs font-semibold ${
-              item["Jenis Kelamin"] === 'L' ? 'bg-indigo-100 text-indigo-700' : 'bg-pink-100 text-pink-700'
-            }">
-              ${item["Jenis Kelamin"] || '-'}
-            </span>
+            <span class="px-1.5 py-0.5 rounded text-xs font-semibold ${jkClass}">${escapeHtml(jkRaw)}</span>
           </td>
           <td class="px-4 py-2 text-center whitespace-nowrap bg-blue-50 bg-opacity-40">
             <button onclick="bukaModal(${realDataIdx})" class="bg-blue-600 hover:bg-blue-700 text-white font-bold px-3 py-1.5 rounded-lg text-xxs transition shadow-sm hover:shadow flex items-center gap-1 mx-auto focus:outline-none">
               Detail
             </button>
           </td>
-        `;
-        tbody.appendChild(tr);
+        </tr>`;
       });
+
+      tbody.innerHTML = rowsHtml.join('');
 
       document.getElementById("txtStartEntry").innerText = startIdx + 1;
       document.getElementById("txtEndEntry").innerText = endIdx;
@@ -703,9 +725,9 @@
 
       let btnPrev = document.createElement("button");
       btnPrev.disabled = currentPage === 1;
-      btnPrev.className = "px-2 py-1.5 rounded-lg border border-gray-200 text-xs font-bold transition flex items-center " + 
+      btnPrev.className = "px-2.5 py-1.5 rounded-lg border border-gray-200 text-xs font-bold transition flex items-center " + 
         (currentPage === 1 ? "bg-gray-100 text-gray-300 cursor-not-allowed" : "bg-white text-gray-600 hover:bg-gray-50");
-      btnPrev.innerHTML = ``;
+      btnPrev.innerHTML = `&lsaquo; Prev`;
       btnPrev.onclick = function() {
         if (currentPage > 1) {
           currentPage--;
@@ -734,9 +756,9 @@
 
       let btnNext = document.createElement("button");
       btnNext.disabled = currentPage === totalPages;
-      btnNext.className = "px-2 py-1.5 rounded-lg border border-gray-200 text-xs font-bold transition flex items-center " + 
+      btnNext.className = "px-2.5 py-1.5 rounded-lg border border-gray-200 text-xs font-bold transition flex items-center " + 
         (currentPage === totalPages ? "bg-gray-100 text-gray-300 cursor-not-allowed" : "bg-white text-gray-600 hover:bg-gray-50");
-      btnNext.innerHTML = ``;
+      btnNext.innerHTML = `Next &rsaquo;`;
       btnNext.onclick = function() {
         if (currentPage < totalPages) {
           currentPage++;
@@ -780,9 +802,10 @@
         const srn = item["Sarana"] || "Datang Langsung";
         srnFreq[srn] = (srnFreq[srn] || 0) + 1;
 
-        if (item["Tgl Layanan"]) {
-          const parts = item["Tgl Layanan"].split("-");
-          if (parts.length >= 2) {
+        const iso = normDateIso(item["Tgl Layanan"]);
+        if (iso) {
+          const parts = iso.split("-");
+          if (parts.length >= 2 && parts[0].length === 4) {
             const keyBulan = parts[0] + "-" + parts[1];
             blnFreq[keyBulan] = (blnFreq[keyBulan] || 0) + 1;
           }
